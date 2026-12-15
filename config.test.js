@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { loadConfig, parseArgs, CONFIG_PATH } = require('./config');
+const { loadConfig, initConfig, parseArgs, CONFIG_PATH } = require('./config');
 
 const SERVANT = 'APP.TgDataAsyncServer.TgDataAsyncObj@tcp -h 127.0.0.1 -t 60000 -p 1234';
 
@@ -35,6 +35,7 @@ test('只给 servant，其余取默认', () => {
   const { config, warnings } = loadConfig(inDir({ servant: SERVANT }));
   assert.strictEqual(config.maxRows, 200);
   assert.strictEqual(config.timeoutMs, 30000);
+  assert.strictEqual(config.version, 2);
   assert.deepStrictEqual(warnings, []);
 });
 
@@ -51,8 +52,11 @@ test('不接受环境变量：只有 env 时直接报缺配置文件', () => {
   }
 });
 
-test('配置文件必须在 .taf-mysql-mcp/config.json，旧的单文件名不认', () => {
+test('配置文件必须在 .config/taf-mysql-mcp.json，旧位置一律不认', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tafcfg-'));
+  fs.mkdirSync(path.join(dir, '.taf-mysql-mcp'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.taf-mysql-mcp', 'config.json'), JSON.stringify({ servant: SERVANT }));
+  assert.match(msg(() => loadConfig(dir)), /未找到配置文件/);
   fs.writeFileSync(path.join(dir, '.taf-mysql-mcp.json'), JSON.stringify({ servant: SERVANT }));
   assert.match(msg(() => loadConfig(dir)), /未找到配置文件/);
 });
@@ -76,7 +80,7 @@ test('未识别的键给出告警，拼错大小写能被点名', () => {
 test('servant 缺对象名前缀直接报错，并带上文件路径', () => {
   const message = msg(() => loadConfig(inDir({ servant: 'tcp -h 127.0.0.1 -p 1' })));
   assert.match(message, /@/);
-  assert.match(message, /config\.json/);
+  assert.match(message, /taf-mysql-mcp\.json/);
 });
 
 test('缺 servant 报错', () => {
@@ -96,20 +100,42 @@ test('数值项必须是正整数，否则报错而不是静默取默认', () =>
   for (const bad of ['abc', 0, -5, 1.5, '12x', null]) {
     const message = msg(() => loadConfig(inDir({ servant: SERVANT, maxRows: bad })));
     assert.match(message, /maxRows 必须是正整数/, JSON.stringify(bad));
-    assert.match(message, /config\.json/, JSON.stringify(bad));
+    assert.match(message, /taf-mysql-mcp\.json/, JSON.stringify(bad));
   }
   assert.strictEqual(loadConfig(inDir({ servant: SERVANT, timeoutMs: 1500 })).config.timeoutMs, 1500);
   assert.strictEqual(loadConfig(inDir({ servant: SERVANT, maxRows: '77' })).config.maxRows, 77, '数字字符串应接受');
   assert.match(msg(() => loadConfig(inDir({ servant: SERVANT, timeoutMs: 'bad' }))), /timeoutMs 必须是正整数/);
 });
 
-test('parseArgs 无参数时四项全空', () => {
-  assert.deepStrictEqual(parseArgs([]), { version: false, help: false, sql: '', configPath: '' });
+test('version 默认 2，接受 1/2 与数字字符串', () => {
+  for (const v of [1, '1', 2, '2']) {
+    assert.strictEqual(loadConfig(inDir({ servant: SERVANT, version: v })).config.version, Number(v), JSON.stringify(v));
+  }
+});
+
+test('version 只认 1/2，其余报错而不是静默取默认', () => {
+  for (const bad of [0, 3, -1, 1.5, 'abc', '12x', null, true]) {
+    const message = msg(() => loadConfig(inDir({ servant: SERVANT, version: bad })));
+    assert.match(message, /version 只支持 1 或 2/, JSON.stringify(bad));
+    assert.match(message, /taf-mysql-mcp\.json/, JSON.stringify(bad));
+  }
+});
+
+test('parseArgs 无参数时各项全空', () => {
+  assert.deepStrictEqual(parseArgs([]), { version: false, help: false, init: false, sql: '', configPath: '' });
 });
 
 test('parseArgs 认 --version/--help', () => {
   for (const flag of ['-v', '--version']) assert.strictEqual(parseArgs([flag]).version, true, flag);
   for (const flag of ['-h', '--help']) assert.strictEqual(parseArgs([flag]).help, true, flag);
+});
+
+test('parseArgs 认 init 命令，可与 --config 同用，但不接受 SQL', () => {
+  assert.strictEqual(parseArgs(['init']).init, true);
+  const withPath = parseArgs(['--config', '/a/b.json', 'init']);
+  assert.strictEqual(withPath.init, true);
+  assert.strictEqual(withPath.configPath, '/a/b.json');
+  assert.match(msg(() => parseArgs(['init', 'select 1'])), /init 只生成配置文件/);
 });
 
 test('parseArgs 认三种配置路径写法', () => {
@@ -162,4 +188,30 @@ test('显式路径不存在时报错，同时点出默认位置', () => {
   assert.match(message, /未找到配置文件/);
   assert.match(message, /nope\.json/);
   assert.match(message, /默认位置/);
+});
+
+test('init 在默认位置生成模板，再跑一次拒绝覆盖', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tafcfg-'));
+  const created = initConfig(dir);
+  assert.strictEqual(created, path.join(dir, CONFIG_PATH));
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(created, 'utf8')), {
+    servant: '',
+    allowWrite: false,
+    maxRows: 200,
+    timeoutMs: 30000,
+    version: 2,
+  });
+  assert.match(msg(() => initConfig(dir)), /已存在/);
+});
+
+test('init 接受显式路径并自动建目录，填上 servant 后可正常读取', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tafcfg-'));
+  const target = path.join(dir, 'a', 'b', 'x.json');
+  assert.strictEqual(initConfig(dir, target), target);
+  // 模板本身是合法配置，只差必填的 servant
+  assert.match(msg(() => loadConfig(dir, target)), /缺少 "servant"/);
+  fs.writeFileSync(target, JSON.stringify({ servant: SERVANT }));
+  const { config } = loadConfig(dir, target);
+  assert.strictEqual(config.servant, SERVANT);
+  assert.strictEqual(config.version, 2);
 });

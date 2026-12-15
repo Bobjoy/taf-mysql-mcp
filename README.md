@@ -33,9 +33,10 @@ npm config get @taf:registry
 
 ## 配置
 
-默认读 `<cwd>/.taf-mysql-mcp/config.json`，也可以指定别的文件：
+默认读 `<cwd>/.config/taf-mysql-mcp.json`，也可以指定别的文件：
 
 ```bash
+taf-mysql-mcp init                     # 在当前目录生成模板配置文件（已存在不覆盖）
 taf-mysql-mcp --config /path/to/config.json
 taf-mysql-mcp /path/to/config.json     # 裸路径同样接受，~ 会展开
 ```
@@ -47,7 +48,8 @@ taf-mysql-mcp /path/to/config.json     # 裸路径同样接受，~ 会展开
   "servant": "<应用名>.TgDataAsyncServer.TgDataAsyncObj@tcp -h <host> -t 60000 -p <port>",
   "allowWrite": false,
   "maxRows": 200,
-  "timeoutMs": 30000
+  "timeoutMs": 30000,
+  "version": 2
 }
 ```
 
@@ -57,8 +59,9 @@ taf-mysql-mcp /path/to/config.json     # 裸路径同样接受，~ 会展开
 | `allowWrite` | `false` | 放开 INSERT / UPDATE / DELETE / REPLACE |
 | `maxRows` | `200` | 单次返回行数上限，超出截断并提示 |
 | `timeoutMs` | `30000` | 单次查询等待上限 |
+| `version` | `2` | 数据访问服务协议版本：`1` 靠 param 里的 `'SKIP_SQL_CHECK'` 跳过 SQL 检查，`2` 改走 `option.skipSqlCheck` |
 
-`servant` 必须是 `<应用名>.TgDataAsyncServer.TgDataAsyncObj@tcp -h <host> -p <port> -t 60000` 这种完整值，只给 endpoint 不够。**本工具不猜应用名、不内置任何地址、也不提供默认环境**——避免本意连测试库实际连上了生产。
+`servant` 必须是 `<应用名>.TgDataAsyncServer.TgDataAsyncObj@tcp -h <host> -p <port> -t 60000` 这种完整值，只给 endpoint 不够。连老版本的数据访问服务（不认识 `option` 字段）时把 `version` 设为 `1`。**本工具不猜应用名、不内置任何地址、也不提供默认环境**——避免本意连测试库实际连上了生产。
 
 ## 注册到 MCP 客户端
 
@@ -115,4 +118,4 @@ taf-mysql-mcp /path/to/config.json     # 裸路径同样接受，~ 会展开
 npm test          # node --test，无额外依赖
 ```
 
-`sql-policy.test.js` 是绕过用例集（注释、字面量、多语句、CTE 修饰的 DML、可执行注释、权限/事务/存储过程语句）；`config.test.js` 覆盖命令行参数解析（`--version` / `--help` / `--config` / SQL 直连识别）与配置文件的读取路径、缺文件、坏 JSON、未知键告警、字段校验。改策略逻辑请先在这里加用例。
+`sql-policy.test.js` 是绕过用例集（注释、字面量、多语句、CTE 修饰的 DML、可执行注释、权限/事务/存储过程语句）；`config.test.js` 覆盖命令行参数解析（`--version` / `--help` / `init` / `--config` / SQL 直连识别）与配置文件的生成（`init`）、读取路径、缺文件、坏 JSON、未知键告警、字段校验。改策略逻辑请先在这里加用例。

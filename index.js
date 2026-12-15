@@ -3,15 +3,17 @@
 
 // 命令行直连入口（--version / --help / 一条 SQL）在加载任何重依赖之前处理：
 // 不用等 @taf/taf-rpc 初始化，输出也走原生 stdout。
-const { parseArgs, CONFIG_PATH } = require( './config' );
+const { parseArgs, initConfig, CONFIG_PATH } = require( './config' );
 
 const OVERVIEW = `用法:
   taf-mysql-mcp / tmm [--config <配置文件>]     启动 MCP server（stdio）
   tmm "select * from <表> limit 10"             直连执行一条 SQL，输出结果后退出
+  taf-mysql-mcp init                            在当前目录生成模板配置文件
   taf-mysql-mcp --version | -v                  查看版本
   taf-mysql-mcp --help | -h                     本帮助`;
 
 const USAGE = `配置只有一个入口：默认读 <cwd>/${CONFIG_PATH}，也可以指定别的文件：
+  taf-mysql-mcp init                        生成模板配置文件（已存在不覆盖）
   taf-mysql-mcp --config /path/to/config.json
   taf-mysql-mcp /path/to/config.json
 
@@ -20,7 +22,8 @@ const USAGE = `配置只有一个入口：默认读 <cwd>/${CONFIG_PATH}，也�
     "servant":    "<应用名>.TgDataAsyncServer.TgDataAsyncObj@tcp -h <host> -t 60000 -p <port>",
     "allowWrite": false,
     "maxRows":    200,
-    "timeoutMs":  30000
+    "timeoutMs":  30000,
+    "version":    2
   }
 
 servant 必须是完整值。本工具不猜应用名、不内置任何地址，也不提供默认环境，
@@ -28,7 +31,8 @@ servant 必须是完整值。本工具不猜应用名、不内置任何地址，
 避免本意连测试库实际连上生产。
 
 allowWrite=true 放开 INSERT/UPDATE/DELETE/REPLACE，以及 ALTER/CREATE/DROP/TRUNCATE 等 DDL。
-timeoutMs 是单次查询等待上限——TAF 客户端自身的超时很长，servant 配错时会一直挂着，靠这个值兜住。`;
+timeoutMs 是单次查询等待上限——TAF 客户端自身的超时很长，servant 配错时会一直挂着，靠这个值兜住。
+version 是数据访问服务的协议版本：1 靠 param 里的 'SKIP_SQL_CHECK' 跳过 SQL 检查，2（默认）改走 option.skipSqlCheck。`;
 
 const HELP = `${OVERVIEW}\n\n${USAGE}`;
 
@@ -46,6 +50,20 @@ if ( args.version ) {
 }
 if ( args.help ) {
   process.stdout.write( `${HELP}\n`, () => process.exit( 0 ) );
+  return;
+}
+if ( args.init ) {
+  let created;
+  try {
+    created = initConfig( process.cwd(), args.configPath );
+  } catch ( err ) {
+    console.error( err.message );
+    process.exit( 1 );
+  }
+  process.stdout.write(
+    `已生成模板配置 ${created}\nservant 填成 <应用名>.TgDataAsyncServer.TgDataAsyncObj@tcp -h <host> -t 60000 -p <port> 后即可启动。\n`,
+    () => process.exit( 0 )
+  );
   return;
 }
 
@@ -75,13 +93,12 @@ function createPool( servant, timeoutMs ) {
   const proxy = communicator.stringToProxy( DB.TgDataAsyncProxy, servant, '', { keepAlive: true, heartInterval: 20000 } );
   return {
     // 生成的 JCE 代理只认 SelectReq，返回值也要按 response.return / stRsp 拆包
-    select( sql ) {
+    select( sql, param = [], option ) {
       const req = new DB.SelectReq();
-      req.readFromObject( {
-        sql,
-        param: JSON.stringify( [] ),
-        option: JSON.stringify( { skipSqlCheck: true } ),
-      } );
+      const body = { sql, param: JSON.stringify( param ) };
+      // v1 网关不认识 option 字段，调用方不给就不下发
+      if ( option ) body.option = JSON.stringify( option );
+      req.readFromObject( body );
       return proxy.select( req ).then( ret => {
         const { return: iRet, arguments: args } = ret.response;
         return iRet === 0 ? args.stRsp.toObject() : { iRet, error: args.stRsp.error };
@@ -100,7 +117,7 @@ try {
 
 const { config, warnings, filePath } = loaded;
 for ( const warning of warnings ) console.error( `[config] ${warning}` );
-console.error( `[config] 已读取 ${filePath} | ${config.allowWrite ? '可读可写' : '只读'} | maxRows=${config.maxRows} | timeoutMs=${config.timeoutMs}` );
+console.error( `[config] 已读取 ${filePath} | ${config.allowWrite ? '可读可写' : '只读'} | maxRows=${config.maxRows} | timeoutMs=${config.timeoutMs} | version=${config.version}` );
 
 const pool = createPool( config.servant, config.timeoutMs );
 
@@ -121,7 +138,10 @@ async function runQuery( sql ) {
   let ret;
   try {
     ret = await Promise.race( [
-      pool.select( sql, [], { skipSqlCheck: true } ),
+      // v1 网关靠 param 里的 'SKIP_SQL_CHECK' 跳过 SQL 检查，v2 起改走 option.skipSqlCheck
+      config.version === 1
+        ? pool.select( sql, [ 'SKIP_SQL_CHECK' ] )
+        : pool.select( sql, [], { skipSqlCheck: true } ),
       new Promise( ( _, reject ) => setTimeout( () => reject( new Error( 'TIMEOUT' ) ), config.timeoutMs ) ),
     ] );
   } catch ( err ) {
