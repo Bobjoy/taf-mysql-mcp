@@ -140,7 +140,7 @@ async function runQuery( sql ) {
     ret = await Promise.race( [
       // v1 网关靠 param 里的 'SKIP_SQL_CHECK' 跳过 SQL 检查，v2 起改走 option.skipSqlCheck
       config.version === 1
-        ? pool.select( sql, [ 'SKIP_SQL_CHECK' ] )
+        ? pool.select( sql, 'SKIP_SQL_CHECK' )
         : pool.select( sql, [], { skipSqlCheck: true } ),
       new Promise( ( _, reject ) => setTimeout( () => reject( new Error( 'TIMEOUT' ) ), config.timeoutMs ) ),
     ] );
@@ -157,7 +157,7 @@ async function runQuery( sql ) {
 
   let rows;
   try {
-    rows = JSON.parse( ret.result );
+    rows = JSON.parse(ret.result);
   } catch {
     return text( `执行完成，未返回结果集。原始返回：${ret.result}` );
   }
